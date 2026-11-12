@@ -75,7 +75,7 @@ def add_formula_column(frame: pd.DataFrame, name: str, formula: str) -> pd.DataF
     compiled = compile_for_frame(frame, formula)
     result = _run(frame, f"SELECT ({compiled.sql}) AS value FROM {FRAME_VIEW} AS src")
     out = frame.copy()
-    out[name] = result["value"].to_numpy() if len(result) == len(frame) else result["value"]
+    out[name] = result["value"].to_numpy()  # by position: the frame's index may have gaps
     return out
 
 

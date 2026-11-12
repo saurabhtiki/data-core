@@ -1,0 +1,6 @@
+# data-core
+Shared package (no screens): load CSV / Excel / JSON into a private in-memory DuckDB per user (`DataStore`), and Excel-like formulas (`formula.py`, `frames.py` for pandas). Used by Transform Data; My Insights will switch to it in its Phase 4. Shared rules: `../CLAUDE.md`.
+Code here was copied from `My-insights/my_insights` (loading, json_loading, uploads, formula). Keep both in step until My Insights imports from here.
+
+# Current phase
+Phase 1 done (DataStore + file loaders + formulas; 61 tests).
