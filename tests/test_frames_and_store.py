@@ -71,11 +71,11 @@ def test_examples_for_the_live_check(sales):
 def test_registry_keeps_one_store_per_session():
     registry = StoreRegistry(DataStore, "test_key")
 
-    class Request:  # noqa: D106
-
+    class Request:
+        def __init__(self):
+            self.session = {}
 
     request = Request()
-    request.session = {}
     store, expired = registry.for_request(request, create=True)
     assert store is not None and not expired
     again, _ = registry.for_request(request)
