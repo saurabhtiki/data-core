@@ -368,9 +368,15 @@ def _dialect_for(server: Server, limits: Limits):
     return dialect
 
 
-def _batches(cursor) -> Iterator[list]:
+def _batches(cursor, before_fetch=None) -> Iterator[list]:
+    """Rows in batches, then the cursor is closed. `before_fetch` runs before each fetch."""
     try:
-        while batch := cursor.fetchmany(FETCH_ROWS):
+        while True:
+            if before_fetch:
+                before_fetch()
+            batch = cursor.fetchmany(FETCH_ROWS)
+            if not batch:
+                break
             yield batch
     finally:
         cursor.close()
@@ -562,7 +568,10 @@ class SqliteReader:
         except sqlite3.DatabaseError as error:
             logger.info("SQLite query failed: %s", error)
             raise UploadRejected(self._message(error)) from error
-        return headers, self._guarded(_limited(_batches(cursor), self.limits, self.hint))
+        # The time limit is for SQLite's own work: it starts again at each fetch, so time the
+        # caller spends on the rows in between doesn't count.
+        batches = _batches(cursor, before_fetch=self._arm)
+        return headers, self._guarded(_limited(batches, self.limits, self.hint))
 
     def _guarded(self, rows):
         try:

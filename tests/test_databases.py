@@ -68,6 +68,16 @@ def test_sqlite_time_limit(shop):
         list(rows)
 
 
+def test_slow_reader_is_not_stopped(shop, monkeypatch):
+    """Time spent between fetches (e.g. converting rows) doesn't count as query time."""
+    monkeypatch.setattr(databases, "FETCH_ROWS", 1)  # one row per fetch
+    with open_sqlite(shop, Limits(query_seconds=1)) as reader:
+        _, rows = reader.rows("SELECT * FROM ledgers")
+        first = next(rows)
+        reader.deadline = 0.0  # as if the caller took long; the next fetch starts a new clock
+        assert [first, *rows] == [("A1", "Cash", 1500.5), ("A2", "Bank", None)]
+
+
 def test_repeated_column_names_refused(shop):
     with open_sqlite(shop, Limits()) as reader, pytest.raises(UploadRejected, match="both called"):
         reader.rows("SELECT code, name AS CODE FROM ledgers")
