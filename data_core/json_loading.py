@@ -220,10 +220,16 @@ def _flatten_all(records: list, found_at: str) -> ParsedJson:
 
 
 def load_json(
-    workspace: DataStore, name: str, label: str, data: bytes, lines: bool = False
+    workspace: DataStore,
+    name: str,
+    label: str,
+    data: bytes,
+    lines: bool = False,
+    keep_text: bool = False,
 ) -> list[Dataset]:
-    """Load a JSON file: the main dataset first, then one per child list."""
-    return load_parsed(workspace, name, label, parse_json(data, lines=lines))
+    """Load a JSON file: the main dataset first, then one per child list.
+    keep_text: see loading.load_file (the file row is the record number + 1, header = 1)."""
+    return load_parsed(workspace, name, label, parse_json(data, lines=lines), keep_text)
 
 
 def list_name(name: str, rows_at: str, several: bool) -> str:
@@ -232,7 +238,11 @@ def list_name(name: str, rows_at: str, several: bool) -> str:
 
 
 def load_parsed(
-    workspace: DataStore, name: str, label: str, groups: list[ParsedJson]
+    workspace: DataStore,
+    name: str,
+    label: str,
+    groups: list[ParsedJson],
+    keep_text: bool = False,
 ) -> list[Dataset]:
     """Make the datasets for parsed JSON, all or nothing: each list, followed by its children."""
     several = len(groups) > 1
@@ -242,7 +252,7 @@ def load_parsed(
             for parsed in groups:
                 main_name = list_name(name, parsed.rows_at, several)
                 main_label = f"{label} › {parsed.rows_at}" if parsed.rows_at else label
-                main = _table_to_dataset(workspace, parsed.main, main_name, main_label)
+                main = _table_to_dataset(workspace, parsed.main, main_name, main_label, keep_text)
                 main.list_path = parsed.rows_at
                 datasets.append(main)
                 for table in parsed.children:
@@ -251,6 +261,7 @@ def load_parsed(
                         table,
                         f"{main_name} – {table.path}",
                         f"{main_label} › {table.path}",
+                        keep_text,
                     )
                     child.parent_id, child.child_path = main.dataset_id, table.path
                     datasets.append(child)
@@ -265,7 +276,9 @@ def load_parsed(
     return datasets
 
 
-def _table_to_dataset(workspace: DataStore, table: JsonTable, name: str, label: str) -> Dataset:
+def _table_to_dataset(
+    workspace: DataStore, table: JsonTable, name: str, label: str, keep_text: bool = False
+) -> Dataset:
     width = len(table.columns)
     if width == 0:
         raise UploadRejected(f"{_where(table)}has no fields, only empty objects.")
@@ -276,7 +289,7 @@ def _table_to_dataset(workspace: DataStore, table: JsonTable, name: str, label: 
 
     try:
         write_raw(workspace.connection, width, numbered_rows())
-        return _build_dataset(workspace, name, label, excel_first_column=None)
+        return _build_dataset(workspace, name, label, excel_first_column=None, keep_text=keep_text)
     except UploadRejected as error:
         if table.path:
             raise UploadRejected(f"{_where(table)}{error}") from error

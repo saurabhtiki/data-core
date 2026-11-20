@@ -3,4 +3,4 @@ Shared package (no screens): load CSV / Excel / JSON into a private in-memory Du
 Code here was copied from `My-insights/my_insights` (loading, json_loading, uploads, formula). Keep both in step until My Insights imports from here.
 
 # Current phase
-Phase 1 done (DataStore + file loaders + formulas; 61 tests).
+Phase 1 done (DataStore + file loaders + formulas), plus `load_file(keep_text=True)` for FinData (text as typed + `_file_row`); 66 tests.

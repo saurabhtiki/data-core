@@ -254,3 +254,46 @@ def test_memory_use_is_tracked_without_locking(workspace):
     [dataset_id] = workspace.datasets
     workspace.remove_dataset(dataset_id)
     assert workspace.memory_used_bytes >= 0
+
+
+# ---------- keep_text: no type guessing, real file rows ----------
+
+
+def test_keep_text_keeps_values_as_typed_with_file_rows(workspace):
+    data = csv_bytes(
+        "",
+        "",
+        "Code,Amount,Active,Date",
+        "1.10,1500.50,yes,03-04-2026",
+        "",
+        "2.20,,no,04-04-2026",
+    )
+    [dataset] = load_file(workspace, "codes.csv", data, keep_text=True)
+    assert kinds(dataset) == {"Code": "text", "Amount": "text", "Active": "text", "Date": "text"}
+    assert rows(workspace, dataset) == [
+        ("1.10", "1500.50", "yes", "03-04-2026", 2),
+        ("2.20", None, "no", "04-04-2026", 3),  # CSV: blank lines not counted
+    ]
+
+
+def test_keep_text_excel_rows_are_sheet_rows(workspace):
+    data = excel_bytes({"Ledgers": [[], [], ["Code", "Name"], ["01", "Cash"], [], ["02", "Bank"]]})
+    [dataset] = load_file(workspace, "ledgers.xlsx", data, keep_text=True)
+    assert rows(workspace, dataset) == [("01", "Cash", 4), ("02", "Bank", 6)]
+
+
+def test_keep_text_json_rows_count_records(workspace):
+    data = b'[{"code": "1.10", "qty": 2}, {"code": "2.20", "qty": 3}]'
+    [dataset] = load_file(workspace, "items.json", data, keep_text=True)
+    assert rows(workspace, dataset) == [("1.10", "2", 2), ("2.20", "3", 3)]
+
+
+def test_keep_text_refuses_a_column_named_like_the_row_column(workspace):
+    with pytest.raises(UploadRejected, match="_file_row"):
+        load_file(workspace, "x.csv", csv_bytes("_file_row,b", "1,2"), keep_text=True)
+
+
+def test_default_still_guesses_types(workspace):
+    [dataset] = load_file(workspace, "codes.csv", csv_bytes("Code,Qty", "1.10,2"))
+    assert kinds(dataset) == {"Code": "number", "Qty": "integer"}
+    assert len(rows(workspace, dataset)[0]) == 2  # no row column

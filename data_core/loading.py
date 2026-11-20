@@ -34,6 +34,10 @@ TRIM_CHARS = " \t\r\n "  # spaces, tabs, line breaks and the no-break space Exc
 TRUE_WORDS = "'true', 'yes'"
 BOOLEAN_WORDS = "'true', 'yes', 'false', 'no'"
 MIXED_SHARE = 0.5  # half the values fit a type but some don't → "mixed", flagged
+# keep_text=True: each table also gets this column, the row's number in the file (header
+# counted), so callers can point at a problem row. Excel: the real sheet row. JSON: record
+# number + 1. CSV: blank lines are not counted (the CSV reader drops them).
+FILE_ROW = "_file_row"
 
 # Date formats tried for a column, best first. Each also accepts a time after the date, so a
 # column mixing "03-04-2026" and "03-04-2026 10:30" is still one date column. Day-before-month
@@ -67,9 +71,15 @@ class UploadRejected(Exception):
 # ---------- entry point ----------
 
 
-def load_file(workspace: DataStore, file_name: str, data: bytes | io.BytesIO) -> list[Dataset]:
+def load_file(
+    workspace: DataStore, file_name: str, data: bytes | io.BytesIO, keep_text: bool = False
+) -> list[Dataset]:
     """Load one uploaded file; returns the new datasets (one per CSV, one per Excel sheet).
-    `data` may be the upload's own in-memory buffer, so the file is never copied whole."""
+    `data` may be the upload's own in-memory buffer, so the file is never copied whole.
+
+    keep_text=True skips type guessing: every column stays text exactly as in the file
+    (trimmed, empty = blank), so a code like 1.10 stays "1.10", and each table gets a
+    FILE_ROW column with the row's line in the file. For callers with their own column types."""
     source = io.BytesIO(data) if isinstance(data, bytes | bytearray) else data
     suffix = Path(file_name).suffix.lower()
     if suffix == ".xls":
@@ -78,9 +88,7 @@ def load_file(workspace: DataStore, file_name: str, data: bytes | io.BytesIO) ->
             "“Save As” .xlsx, then upload again."
         )
     if suffix not in CSV_TYPES | EXCEL_TYPES | JSON_TYPES:
-        raise UploadRejected(
-            "Only CSV, XLSX, XLSM, JSON and JSONL files can be uploaded."
-        )
+        raise UploadRejected("Only CSV, XLSX, XLSM, JSON and JSONL files can be uploaded.")
     max_mb = conf.get("MAX_FILE_MB")
     size = source.getbuffer().nbytes
     if size > max_mb * 1024 * 1024:
@@ -93,14 +101,19 @@ def load_file(workspace: DataStore, file_name: str, data: bytes | io.BytesIO) ->
     with workspace.lock:
         try:
             if suffix in CSV_TYPES:
-                return [_load_csv(workspace, stem, file_name, source)]
+                return [_load_csv(workspace, stem, file_name, source, keep_text)]
             if suffix in JSON_TYPES:
                 from .json_loading import load_json  # it imports this module
 
                 return load_json(
-                    workspace, stem, file_name, source.getvalue(), lines=suffix == ".jsonl"
+                    workspace,
+                    stem,
+                    file_name,
+                    source.getvalue(),
+                    lines=suffix == ".jsonl",
+                    keep_text=keep_text,
                 )
-            return _load_excel(workspace, stem, file_name, source)
+            return _load_excel(workspace, stem, file_name, source, keep_text)
         except duckdb.OutOfMemoryException as error:
             logger.warning("Out of memory loading %s: %s", file_name, error)
             raise UploadRejected(
@@ -128,7 +141,9 @@ def _is_utf8(view: memoryview) -> bool:
     return True
 
 
-def _load_csv(workspace: DataStore, stem: str, file_name: str, source: io.BytesIO) -> Dataset:
+def _load_csv(
+    workspace: DataStore, stem: str, file_name: str, source: io.BytesIO, keep_text: bool = False
+) -> Dataset:
     with source.getbuffer() as view:
         looks_binary = b"\x00" in bytes(view[:8192])
         is_utf8 = not looks_binary and _is_utf8(view)
@@ -155,11 +170,11 @@ def _load_csv(workspace: DataStore, stem: str, file_name: str, source: io.BytesI
         raise UploadRejected(
             "The file could not be read as CSV. It may be damaged or not a CSV file."
         ) from error
-    return _build_dataset(workspace, stem, file_name, excel_first_column=None)
+    return _build_dataset(workspace, stem, file_name, excel_first_column=None, keep_text=keep_text)
 
 
 def _load_excel(
-    workspace: DataStore, stem: str, file_name: str, source: io.BytesIO
+    workspace: DataStore, stem: str, file_name: str, source: io.BytesIO, keep_text: bool = False
 ) -> list[Dataset]:
     try:
         workbook = CalamineWorkbook.from_filelike(source)
@@ -185,7 +200,13 @@ def _load_excel(
             _excel_sheet_to_raw(workspace, sheet, label)
             try:
                 datasets.append(
-                    _build_dataset(workspace, name, label, excel_first_column=sheet.start[1])
+                    _build_dataset(
+                        workspace,
+                        name,
+                        label,
+                        excel_first_column=sheet.start[1],
+                        keep_text=keep_text,
+                    )
                 )
             except UploadRejected as error:
                 raise UploadRejected(f"Sheet “{sheet.name}”: {error}") from error
@@ -300,7 +321,11 @@ def _too_many_rows_message(max_rows: int) -> str:
 
 
 def _build_dataset(
-    workspace: DataStore, name: str, source_label: str, excel_first_column: int | None
+    workspace: DataStore,
+    name: str,
+    source_label: str,
+    excel_first_column: int | None,
+    keep_text: bool = False,
 ) -> Dataset:
     connection = workspace.connection
     raw_columns = [column for column in connection.table(RAW_TABLE).columns if column != "row_no"]
@@ -327,16 +352,29 @@ def _build_dataset(
 
     stats = _column_stats(connection, cleaned, data_rows)
     kept = _check_header(header_names, stats, header_row_no, excel_first_column)
-    _add_date_stats(connection, cleaned, stats, data_rows)
+    if not keep_text:
+        _add_date_stats(connection, cleaned, stats, data_rows)
 
     profiles, select_parts = [], []
     for position in kept:
         column_name = header_names[position]
-        profile, cast_sql = _decide_type(
-            connection, column_name, cleaned[position], stats[position], row_count, data_rows
-        )
+        if keep_text:
+            profile = ColumnProfile(
+                name=column_name, kind="text", blanks=row_count - stats[position]["filled"]
+            )
+            cast_sql = cleaned[position]
+        else:
+            profile, cast_sql = _decide_type(
+                connection, column_name, cleaned[position], stats[position], row_count, data_rows
+            )
         profiles.append(profile)
         select_parts.append(f"{cast_sql} AS {quote_name(column_name)}")
+    if keep_text:
+        if any(name.casefold() == FILE_ROW for name in header_names if name):
+            raise UploadRejected(
+                f"The column name “{FILE_ROW}” is reserved. Rename that column and upload again."
+            )
+        select_parts.append(f"row_no AS {FILE_ROW}")
 
     dataset_id = workspace.new_dataset_id()
     table_name = f"ds_{dataset_id}"
