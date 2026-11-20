@@ -12,6 +12,10 @@ dependencies = [
     "fsspec>=2024.1",  # DuckDB needs it to read in-memory files
 ]
 
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2"]
+mysql = ["pymysql>=1.1"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
