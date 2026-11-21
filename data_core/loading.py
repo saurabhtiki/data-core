@@ -72,10 +72,15 @@ class UploadRejected(Exception):
 
 
 def load_file(
-    workspace: DataStore, file_name: str, data: bytes | io.BytesIO, keep_text: bool = False
+    workspace: DataStore,
+    file_name: str,
+    data: bytes | io.BytesIO,
+    keep_text: bool = False,
+    rows_at: str = "",
 ) -> list[Dataset]:
     """Load one uploaded file; returns the new datasets (one per CSV, one per Excel sheet).
     `data` may be the upload's own in-memory buffer, so the file is never copied whole.
+    rows_at: for a .json file, where the rows are, e.g. "data.orders" ("" = found automatically).
 
     keep_text=True skips type guessing: every column stays text exactly as in the file
     (trimmed, empty = blank), so a code like 1.10 stays "1.10", and each table gets a
@@ -112,6 +117,7 @@ def load_file(
                     source.getvalue(),
                     lines=suffix == ".jsonl",
                     keep_text=keep_text,
+                    rows_at=rows_at,
                 )
             return _load_excel(workspace, stem, file_name, source, keep_text)
         except duckdb.OutOfMemoryException as error:

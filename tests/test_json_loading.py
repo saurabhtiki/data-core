@@ -182,3 +182,10 @@ def test_rows_at_loads_only_that_list(workspace):
     groups = parse_json(as_bytes(SHOP_REPLY), rows_at="data.shops")
     [shops] = load_parsed(workspace, "sales", "sales.json", groups)
     assert shops.name == "sales" and shops.row_count == 1
+
+
+def test_load_file_takes_rows_at(workspace):
+    [shops] = load_file(workspace, "sales.json", as_bytes(SHOP_REPLY), rows_at="data.shops")
+    assert shops.row_count == 1 and [c.name for c in shops.columns] == ["id", "city"]
+    with pytest.raises(UploadRejected, match="no “stores” there"):
+        load_file(workspace, "sales.json", as_bytes(SHOP_REPLY), rows_at="data.stores")

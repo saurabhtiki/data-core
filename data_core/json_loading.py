@@ -226,10 +226,12 @@ def load_json(
     data: bytes,
     lines: bool = False,
     keep_text: bool = False,
+    rows_at: str = "",
 ) -> list[Dataset]:
     """Load a JSON file: the main dataset first, then one per child list.
     keep_text: see loading.load_file (the file row is the record number + 1, header = 1)."""
-    return load_parsed(workspace, name, label, parse_json(data, lines=lines), keep_text)
+    groups = parse_json(data, lines=lines, rows_at=rows_at)
+    return load_parsed(workspace, name, label, groups, keep_text)
 
 
 def list_name(name: str, rows_at: str, several: bool) -> str:
