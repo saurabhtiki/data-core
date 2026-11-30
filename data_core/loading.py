@@ -165,7 +165,11 @@ def _load_csv(
         csv_input = io.BytesIO(source.getvalue().decode("cp1252", errors="replace").encode())
     connection = workspace.connection
     try:
-        relation = connection.read_csv(csv_input, header=False, all_varchar=True, null_padding=True)
+        # parallel=False: the parallel reader refuses a line break inside a quoted cell
+        # (e.g. a two-line address) when null_padding is on.
+        relation = connection.read_csv(
+            csv_input, header=False, all_varchar=True, null_padding=True, parallel=False
+        )
         relation.query(
             "csv_input", "SELECT row_number() OVER () AS row_no, * FROM csv_input"
         ).create(RAW_TABLE)
