@@ -11,8 +11,12 @@ Every refusal is an UploadRejected with a message that names the problem.
 
 import codecs
 import csv
+import functools
 import io
 import logging
+import math
+import re
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -71,12 +75,29 @@ class UploadRejected(Exception):
 # ---------- entry point ----------
 
 
+def _log_refusals(load):
+    """Log every UploadRejected (shown to the user) before it leaves load_file / preview_file."""
+
+    @functools.wraps(load)
+    def logged(workspace, file_name, *args, **kwargs):
+        try:
+            return load(workspace, file_name, *args, **kwargs)
+        except UploadRejected as error:
+            logger.info("Refused %s: %s", file_name, error)
+            raise
+
+    return logged
+
+
+@_log_refusals
 def load_file(
     workspace: DataStore,
     file_name: str,
     data: bytes | io.BytesIO,
     keep_text: bool = False,
     rows_at: str = "",
+    header_row: int | dict[str, int] | None = None,
+    skip_bottom: int | dict[str, int] | None = None,
 ) -> list[Dataset]:
     """Load one uploaded file; returns the new datasets (one per CSV, one per Excel sheet).
     `data` may be the upload's own in-memory buffer, so the file is never copied whole.
@@ -84,7 +105,45 @@ def load_file(
 
     keep_text=True skips type guessing: every column stays text exactly as in the file
     (trimmed, empty = blank), so a code like 1.10 stays "1.10", and each table gets a
-    FILE_ROW column with the row's line in the file. For callers with their own column types."""
+    FILE_ROW column with the row's line in the file. For callers with their own column types.
+
+    header_row / skip_bottom (CSV and Excel only), to skip title rows and summary rows:
+      CSV:   header_row=4, skip_bottom=1                       (plain numbers)
+      Excel: header_row={"Data": 4}, skip_bottom={"Data": 1}   (always per sheet)
+    header_row = the header's row number, as preview_file shows it (None = the first non-blank
+    row). skip_bottom = how many non-blank rows to drop at the end (e.g. a Total row)."""
+    source, suffix = _checked_source(file_name, data)
+    stem = Path(file_name).stem
+    _check_row_options(suffix, header_row, skip_bottom)
+    with workspace.lock:
+        try:
+            if suffix in CSV_TYPES:
+                rows = RowOptions(header_row, skip_bottom or 0)
+                return [_load_csv(workspace, stem, file_name, source, keep_text, rows)]
+            if suffix in JSON_TYPES:
+                from .json_loading import load_json  # it imports this module
+
+                return load_json(
+                    workspace,
+                    stem,
+                    file_name,
+                    source.getvalue(),
+                    lines=suffix == ".jsonl",
+                    keep_text=keep_text,
+                    rows_at=rows_at,
+                )
+            return _load_excel(
+                workspace, stem, file_name, source, keep_text, header_row or {}, skip_bottom or {}
+            )
+        except duckdb.OutOfMemoryException as error:
+            raise _out_of_memory(file_name, error) from error
+        finally:
+            workspace.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
+            workspace.refresh_memory()
+
+
+def _checked_source(file_name: str, data: bytes | io.BytesIO) -> tuple[io.BytesIO, str]:
+    """The upload as a buffer, and its file type. Refuses wrong types, empty or too big files."""
     source = io.BytesIO(data) if isinstance(data, bytes | bytearray) else data
     suffix = Path(file_name).suffix.lower()
     if suffix == ".xls":
@@ -101,34 +160,173 @@ def load_file(
     if size == 0:
         raise UploadRejected("The file is empty.")
     source.seek(0)
+    return source, suffix
 
-    stem = Path(file_name).stem
+
+def _out_of_memory(file_name: str, error: Exception) -> UploadRejected:
+    logger.warning("Out of memory loading %s: %s", file_name, error)
+    return UploadRejected(
+        "This file is too large for the memory allowed per user. "
+        "Try a smaller file, fewer rows or fewer columns, or remove other datasets first."
+    )
+
+
+# ---------- preview: the first and last rows, to pick the header and bottom rows ----------
+
+PREVIEW_TOP = 20
+PREVIEW_BOTTOM = 5
+
+
+@dataclass
+class SheetPreview:
+    """The first and last non-blank rows of one table, each as (row number, [cell text, …])."""
+
+    name: str  # the sheet name, or the file name for a CSV
+    top_rows: list[tuple[int, list[str]]]
+    bottom_rows: list[tuple[int, list[str]]]  # only rows after top_rows (none if all fit)
+    row_count: int  # non-blank rows in the table
+    suggested_header: int | None  # the row that looks like the column names
+
+
+@_log_refusals
+def preview_file(
+    workspace: DataStore,
+    file_name: str,
+    data: bytes | io.BytesIO,
+    top: int = PREVIEW_TOP,
+    bottom: int = PREVIEW_BOTTOM,
+) -> list[SheetPreview]:
+    """The first `top` and last `bottom` rows of a CSV, or of each non-empty Excel sheet, with
+    the row numbers load_file's header_row / skip_bottom use. Nothing is kept in the store."""
+    source, suffix = _checked_source(file_name, data)
+    if suffix not in CSV_TYPES | EXCEL_TYPES:
+        raise UploadRejected("A preview of rows is only for CSV and Excel files.")
     with workspace.lock:
         try:
             if suffix in CSV_TYPES:
-                return [_load_csv(workspace, stem, file_name, source, keep_text)]
-            if suffix in JSON_TYPES:
-                from .json_loading import load_json  # it imports this module
-
-                return load_json(
-                    workspace,
-                    stem,
-                    file_name,
-                    source.getvalue(),
-                    lines=suffix == ".jsonl",
-                    keep_text=keep_text,
-                    rows_at=rows_at,
-                )
-            return _load_excel(workspace, stem, file_name, source, keep_text)
+                _csv_to_raw(workspace, file_name, source)
+                return [_preview_raw(workspace.connection, file_name, top, bottom)]
+            _, sheets = _open_excel(file_name, source)
+            previews = []
+            for sheet in sheets:
+                _excel_sheet_to_raw(workspace, sheet, f"{file_name} › {sheet.name}")
+                previews.append(_preview_raw(workspace.connection, sheet.name, top, bottom))
+                workspace.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
+            return previews
         except duckdb.OutOfMemoryException as error:
-            logger.warning("Out of memory loading %s: %s", file_name, error)
-            raise UploadRejected(
-                "This file is too large for the memory allowed per user. "
-                "Try a smaller file, fewer rows or fewer columns, or remove other datasets first."
-            ) from error
+            raise _out_of_memory(file_name, error) from error
         finally:
             workspace.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
             workspace.refresh_memory()
+
+
+def _preview_raw(connection, name: str, top: int, bottom: int) -> SheetPreview:
+    raw_columns = [column for column in connection.table(RAW_TABLE).columns if column != "row_no"]
+    cells = ", ".join(_clean(column) for column in raw_columns)
+    not_blank_row = f"coalesce({cells}) IS NOT NULL"
+    row_count = connection.execute(
+        f"SELECT count(*) FROM {RAW_TABLE} WHERE {not_blank_row}"
+    ).fetchall()[0][0]
+    top_rows = connection.execute(
+        f"SELECT row_no, {cells} FROM {RAW_TABLE} WHERE {not_blank_row} "
+        f"ORDER BY row_no LIMIT {int(top)}"
+    ).fetchall()
+    last_top = top_rows[-1][0] if top_rows else 0
+    bottom_rows = connection.execute(
+        f"SELECT * FROM (SELECT row_no, {cells} FROM {RAW_TABLE} "
+        f"WHERE {not_blank_row} AND row_no > {last_top} ORDER BY row_no DESC LIMIT {int(bottom)}) "
+        "ORDER BY row_no"
+    ).fetchall()
+    shown = [(row[0], [cell or "" for cell in row[1:]]) for row in top_rows + bottom_rows]
+    # drop columns that are empty in every shown row, at the right
+    width = max(
+        (index + 1 for _, row in shown for index, cell in enumerate(row) if cell), default=0
+    )
+    shown = [(row_no, cells[:width]) for row_no, cells in shown]
+    return SheetPreview(
+        name=name,
+        top_rows=shown[: len(top_rows)],
+        bottom_rows=shown[len(top_rows) :],
+        row_count=row_count,
+        suggested_header=suggest_header(shown[: len(top_rows)]),
+    )
+
+
+def _looks_like_a_value(text: str) -> bool:
+    """A number or a date, which a column name rarely is."""
+    if re.fullmatch(DATE_LIKE, text):
+        return True
+    try:
+        return math.isfinite(float(text.replace(",", "")))
+    except ValueError:
+        return False
+
+
+def suggest_header(rows: list[tuple[int, list[str]]]) -> int | None:
+    """The first row where most columns are filled and most filled cells are text, not numbers
+    or dates. A title row (one cell) or a row like 2026, 2027, 2028 is passed over.
+    Falls back to the first row (today's rule) when no row fits."""
+    if not rows:
+        return None
+    widest = max(sum(1 for cell in cells if cell) for _, cells in rows)
+    for row_no, cells in rows:
+        filled = [cell for cell in cells if cell]
+        names = [cell for cell in filled if not _looks_like_a_value(cell)]
+        if len(filled) * 2 > widest and len(names) * 2 > len(filled):
+            return row_no
+    return rows[0][0]
+
+
+@dataclass
+class RowOptions:
+    """Which rows of one table (a CSV, or one Excel sheet) are the header and the data."""
+
+    header_row: int | None = None  # None = the first non-blank row
+    skip_bottom: int = 0  # non-blank rows to drop at the end
+
+
+def _check_row_options(suffix: str, header_row, skip_bottom) -> None:
+    """CSV takes plain numbers, Excel takes {sheet name: number}; JSON takes neither."""
+    if suffix in JSON_TYPES:
+        if header_row or skip_bottom:  # 0 / {} (e.g. saved "nothing to skip") are fine
+            raise UploadRejected(
+                "Header row and bottom rows can only be set for CSV and Excel files."
+            )
+        return
+    for option, value, lowest in (("header_row", header_row, 1), ("skip_bottom", skip_bottom, 0)):
+        if value is None:
+            continue
+        if suffix in EXCEL_TYPES and not isinstance(value, dict):
+            raise UploadRejected(
+                f'This is an Excel file — say which sheet for {option}, e.g. {{"Data": 4}}.'
+            )
+        if suffix in CSV_TYPES and isinstance(value, dict):
+            raise UploadRejected(f"This is a CSV file — give {option} as a plain number, e.g. 4.")
+        numbers = value.values() if isinstance(value, dict) else [value]
+        for number in numbers:
+            if isinstance(number, bool) or not isinstance(number, int) or number < lowest:
+                kind = "a row number (1 or more)" if lowest else "a number (0 or more)"
+                raise UploadRejected(f"{option} must be {kind}, not “{number}”.")
+
+
+def _rows_for_sheet(sheet_name: str, header_rows: dict, skip_rows: dict) -> RowOptions:
+    """This sheet's options. Sheet names match like in Excel: capitals don't matter."""
+
+    def pick(options: dict):
+        wanted = sheet_name.casefold()
+        return next((value for name, value in options.items() if name.casefold() == wanted), None)
+
+    return RowOptions(pick(header_rows), pick(skip_rows) or 0)
+
+
+def _check_sheet_names(sheet_names: list[str], *options: dict) -> None:
+    known = {name.casefold() for name in sheet_names}
+    for option in options:
+        for name in option:
+            if name.casefold() not in known:
+                raise UploadRejected(
+                    f"There is no sheet “{name}”. Sheets in this file: {', '.join(sheet_names)}."
+                )
 
 
 # ---------- reading into the raw table ----------
@@ -148,8 +346,21 @@ def _is_utf8(view: memoryview) -> bool:
 
 
 def _load_csv(
-    workspace: DataStore, stem: str, file_name: str, source: io.BytesIO, keep_text: bool = False
+    workspace: DataStore,
+    stem: str,
+    file_name: str,
+    source: io.BytesIO,
+    keep_text: bool = False,
+    rows: RowOptions | None = None,
 ) -> Dataset:
+    _csv_to_raw(workspace, file_name, source)
+    return _build_dataset(
+        workspace, stem, file_name, excel_first_column=None, keep_text=keep_text, rows=rows
+    )
+
+
+def _csv_to_raw(workspace: DataStore, file_name: str, source: io.BytesIO) -> None:
+    """Copy the CSV's cells as text into the raw table, each row with its number."""
     with source.getbuffer() as view:
         looks_binary = b"\x00" in bytes(view[:8192])
         is_utf8 = not looks_binary and _is_utf8(view)
@@ -180,12 +391,10 @@ def _load_csv(
         raise UploadRejected(
             "The file could not be read as CSV. It may be damaged or not a CSV file."
         ) from error
-    return _build_dataset(workspace, stem, file_name, excel_first_column=None, keep_text=keep_text)
 
 
-def _load_excel(
-    workspace: DataStore, stem: str, file_name: str, source: io.BytesIO, keep_text: bool = False
-) -> list[Dataset]:
+def _open_excel(file_name: str, source: io.BytesIO):
+    """The workbook and its non-empty sheets."""
     try:
         workbook = CalamineWorkbook.from_filelike(source)
     except Exception as error:  # calamine raises its own, undocumented error types
@@ -201,13 +410,29 @@ def _load_excel(
             sheets.append(sheet)
     if not sheets:
         raise UploadRejected("Every sheet in this workbook is empty.")
+    return workbook, sheets
+
+
+def _load_excel(
+    workspace: DataStore,
+    stem: str,
+    file_name: str,
+    source: io.BytesIO,
+    keep_text: bool = False,
+    header_rows: dict | None = None,
+    skip_rows: dict | None = None,
+) -> list[Dataset]:
+    header_rows, skip_rows = header_rows or {}, skip_rows or {}
+    workbook, sheets = _open_excel(file_name, source)
+    _check_sheet_names(list(workbook.sheet_names), header_rows, skip_rows)
 
     datasets = []
     try:
         for sheet in sheets:
             label = f"{file_name} › {sheet.name}"
             name = stem if len(sheets) == 1 else f"{stem} – {sheet.name}"
-            _excel_sheet_to_raw(workspace, sheet, label)
+            rows = _rows_for_sheet(sheet.name, header_rows, skip_rows)
+            _excel_sheet_to_raw(workspace, sheet, label, rows)
             try:
                 datasets.append(
                     _build_dataset(
@@ -216,6 +441,7 @@ def _load_excel(
                         label,
                         excel_first_column=sheet.start[1],
                         keep_text=keep_text,
+                        rows=rows,
                     )
                 )
             except UploadRejected as error:
@@ -228,8 +454,14 @@ def _load_excel(
     return datasets
 
 
-def _excel_sheet_to_raw(workspace: DataStore, sheet, label: str) -> None:
+def _excel_sheet_to_raw(
+    workspace: DataStore, sheet, label: str, rows: RowOptions | None = None
+) -> None:
     max_rows = conf.get("MAX_ROWS")
+    rows = rows or RowOptions()
+    # Rows that are read but are not data: the header, any title rows above it (at most
+    # header_row - 1 of them) and the skipped bottom rows. The exact count is checked later.
+    extra_rows = (rows.header_row or 1) + rows.skip_bottom
 
     def numbered_rows():
         filled_rows = 0
@@ -237,7 +469,7 @@ def _excel_sheet_to_raw(workspace: DataStore, sheet, label: str) -> None:
             cells = [_excel_cell_text(value) for value in row]
             if any(cells):
                 filled_rows += 1
-                if filled_rows > max_rows + 1:  # +1 for the header row
+                if filled_rows > max_rows + extra_rows:
                     raise UploadRejected(_too_many_rows_message(max_rows))
                 yield index + 1, cells
         logger.info("Read %s rows from %s", filled_rows, label)
@@ -336,20 +568,21 @@ def _build_dataset(
     source_label: str,
     excel_first_column: int | None,
     keep_text: bool = False,
+    rows: RowOptions | None = None,
 ) -> Dataset:
+    rows = rows or RowOptions()
     connection = workspace.connection
     raw_columns = [column for column in connection.table(RAW_TABLE).columns if column != "row_no"]
-    cleaned = [_clean(column) for column in raw_columns]
-    not_blank_row = f"coalesce({', '.join(cleaned)}) IS NOT NULL"
+    header_cells = [_clean(column) for column in raw_columns]
+    not_blank_row = f"coalesce({', '.join(header_cells)}) IS NOT NULL"
+    # Data cells: also BLANK_WORDS → blank, unless the caller wants the text as typed.
+    cleaned = header_cells if keep_text else [_blanked(cell) for cell in header_cells]
 
-    header_row = connection.execute(
-        f"SELECT row_no, {', '.join(cleaned)} FROM {RAW_TABLE} "
-        f"WHERE {not_blank_row} ORDER BY row_no LIMIT 1"
-    ).fetchall()  # fetchall, not fetchone: DuckDB 2 blocks the connection on an unread result
-    if not header_row:
-        raise UploadRejected("The file is empty.")
-    header_row_no, header_names = header_row[0][0], list(header_row[0][1:])
-    data_rows = f"row_no > {header_row_no} AND {not_blank_row}"
+    header_row_no, header_names = _find_header(connection, header_cells, not_blank_row, rows)
+    # a row of only BLANK_WORDS (e.g. "N/A, -") is a blank row too
+    data_rows = f"row_no > {header_row_no} AND coalesce({', '.join(cleaned)}) IS NOT NULL"
+    if rows.skip_bottom:
+        data_rows = _without_bottom_rows(connection, data_rows, rows.skip_bottom)
 
     row_count = connection.execute(
         f"SELECT count(*) FROM {RAW_TABLE} WHERE {data_rows}"
@@ -412,14 +645,79 @@ def _build_dataset(
     return dataset
 
 
+def _find_header(connection, header_cells: list[str], not_blank_row: str, rows: RowOptions):
+    """(row number, column names) of the header: the chosen row, or the first non-blank one."""
+    cells = ", ".join(header_cells)
+    # fetchall, not fetchone: DuckDB 2 blocks the connection on an unread result
+    last_row = connection.execute(
+        f"SELECT max(row_no) FROM {RAW_TABLE} WHERE {not_blank_row}"
+    ).fetchall()[0][0]
+    if last_row is None:
+        raise UploadRejected("The file is empty.")
+    wanted = rows.header_row
+    if wanted is None:
+        found = connection.execute(
+            f"SELECT row_no, {cells} FROM {RAW_TABLE} WHERE {not_blank_row} ORDER BY row_no LIMIT 1"
+        ).fetchall()
+    else:
+        if wanted > last_row:
+            raise UploadRejected(
+                f"Header row {wanted} is past the end of the file (its last row is {last_row})."
+            )
+        found = connection.execute(
+            f"SELECT row_no, {cells} FROM {RAW_TABLE} WHERE row_no = {int(wanted)} "
+            f"AND {not_blank_row}"
+        ).fetchall()
+        if not found:
+            raise UploadRejected(
+                f"Header row {wanted} is blank. Pick the row that has the column names."
+            )
+    return found[0][0], list(found[0][1:])
+
+
+def _without_bottom_rows(connection, data_rows: str, skip_bottom: int) -> str:
+    """data_rows, minus the last `skip_bottom` of them (e.g. a Total row)."""
+    last_kept = connection.execute(
+        f"SELECT row_no FROM {RAW_TABLE} WHERE {data_rows} "
+        f"ORDER BY row_no DESC LIMIT 1 OFFSET {int(skip_bottom)}"
+    ).fetchall()
+    if not last_kept:
+        raise UploadRejected(
+            f"Skipping {skip_bottom} row(s) from the bottom leaves no data rows. Skip fewer rows."
+        )
+    return f"{data_rows} AND row_no <= {last_kept[0][0]}"
+
+
+def blank_words() -> list[str]:
+    """The BLANK_WORDS setting, trimmed and in small letters (e.g. ["na", "n/a", "-"])."""
+    words = conf.get("BLANK_WORDS") or []
+    if isinstance(words, str):  # "NA" written instead of ["NA"]
+        words = [words]
+    return [word.strip().lower() for word in words if word.strip()]
+
+
+def _blanked(cell: str) -> str:
+    """SQL for a cleaned cell, with any of the BLANK_WORDS turned into blank."""
+    words = blank_words()
+    if not words:
+        return cell
+    listed = ", ".join("'" + word.replace("'", "''") + "'" for word in words)
+    return f"CASE WHEN lower({cell}) IN ({listed}) THEN NULL ELSE {cell} END"
+
+
+def number_test(value: str) -> str:
+    """SQL test: the cell is a number (thousand separators allowed, like 1,00,000)."""
+    return (
+        f"(isfinite(try_cast(replace({value}, ',', '') AS DOUBLE)) AND "
+        f"(NOT contains({value}, ',') OR regexp_full_match({value}, '{COMMA_NUMBER}')))"
+    )
+
+
 def _column_stats(connection, cleaned: list[str], data_rows: str) -> list[dict]:
     """One pass over the data: per column, counts of filled / number-like / date-like values."""
     parts = []
     for index, value in enumerate(cleaned):
-        number = (
-            f"(isfinite(try_cast(replace({value}, ',', '') AS DOUBLE)) AND "
-            f"(NOT contains({value}, ',') OR regexp_full_match({value}, '{COMMA_NUMBER}')))"
-        )
+        number = number_test(value)
         parts += [
             f"count({value}) AS filled_{index}",
             f"count(*) FILTER (WHERE {number}) AS number_{index}",
@@ -573,6 +871,9 @@ def _decide_type(
     best_count, best_label = fits[best_kind]
     if best_count >= filled * MIXED_SHARE:
         profile.mixed = True
+        profile.mixed_kind = best_kind  # what convert_column can turn it into
+        if best_kind == "date":
+            profile.date_format = date["label"]
         profile.mixed_examples = _misfit_examples(
             connection, value, best_kind, date_format, data_rows
         )
@@ -586,7 +887,7 @@ def _decide_type(
 def _misfit_examples(connection, value, kind, date_format, data_rows) -> list[str]:
     """Up to 3 values that don't fit the column's main type, with their row in the file."""
     if kind == "number":
-        fits = f"isfinite(try_cast(replace({value}, ',', '') AS DOUBLE))"
+        fits = number_test(value)
     elif kind == "date":
         fits = _date_fits(value, date_format)
     else:

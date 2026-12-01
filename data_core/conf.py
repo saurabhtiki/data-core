@@ -15,6 +15,9 @@ DEFAULTS = {
     # Memory all users' data together may use. None = half of the server's RAM.
     "TOTAL_MEMORY_MB": None,
     "IDLE_CLEAR_MINUTES": 30,
+    # Values read as blank when types are guessed, e.g. ["NA", "N/A", "-"]. Capitals and spaces
+    # don't matter. Never used with keep_text=True (values stay exactly as typed there).
+    "BLANK_WORDS": [],
 }
 
 

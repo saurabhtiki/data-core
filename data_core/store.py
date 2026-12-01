@@ -37,10 +37,13 @@ class ColumnProfile:
     kind: str  # integer | number | date | datetime | boolean | text
     blanks: int
     samples: list[str] = field(default_factory=list)
-    date_format: str = ""  # e.g. "dd-mm-yyyy", for date columns
+    # e.g. "dd-mm-yyyy": for date columns, and for mixed text columns that are mostly dates
+    # (mixed_kind == "date"), so check `kind` before showing it as the column's format
+    date_format: str = ""
     note: str = ""  # why a column is text when it looks like something else
     mixed: bool = False  # mostly one type, but some values don't fit, so kept as text
     mixed_examples: list[str] = field(default_factory=list)  # e.g. ['"N/A" (row 57)']
+    mixed_kind: str = ""  # when mixed: what most values are, "number" | "date" | "boolean"
 
 
 @dataclass

@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>data-core User Guide</title>
+<style>
+  :root {
+    --bg: #f7f6f2; --card: #ffffff; --text: #22252a; --muted: #5d6470; --line: #e3e1da;
+    --accent: #2f6f5e; --accent-soft: #e4f0ec; --code-bg: #f1efe9; --warn: #9a5b00; --warn-soft: #fdf1dd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #16181b; --card: #1e2125; --text: #e6e7e9; --muted: #a0a6b0; --line: #30343a;
+      --accent: #6cc4a8; --accent-soft: #1f322c; --code-bg: #25292e; --warn: #f0b45a; --warn-soft: #33281a;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #16181b; --card: #1e2125; --text: #e6e7e9; --muted: #a0a6b0; --line: #30343a;
+    --accent: #6cc4a8; --accent-soft: #1f322c; --code-bg: #25292e; --warn: #f0b45a; --warn-soft: #33281a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  header h1 { font-size: 2rem; margin: 0 0 4px; }
+  header p { color: var(--muted); margin: 0; }
+  nav { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+        padding: 16px 20px; margin: 24px 0; }
+  nav b { display: block; margin-bottom: 6px; }
+  nav ol { margin: 0; padding-left: 22px; columns: 2; column-gap: 32px; }
+  nav a { color: var(--accent); text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+            padding: 20px 24px; margin: 18px 0; }
+  h2 { margin: 0 0 10px; font-size: 1.3rem; display: flex; align-items: center; gap: 10px; }
+  .num { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--accent);
+         color: var(--card); display: grid; place-items: center; font-size: .95rem; }
+  h3 { font-size: 1.02rem; margin: 18px 0 6px; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+        padding: 12px 14px; overflow-x: auto; font-size: .88rem; line-height: 1.5; }
+  code { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; }
+  p code, li code, td code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: .9em; }
+  .tip, .warn { border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+  .tip { background: var(--accent-soft); }
+  .warn { background: var(--warn-soft); color: var(--text); border-left: 4px solid var(--warn); }
+  .tip::before { content: "Tip: "; font-weight: 600; color: var(--accent); }
+  .warn::before { content: "Watch out: "; font-weight: 600; color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: .93rem; margin: 8px 0; }
+  .tablewrap { overflow-x: auto; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  .box { background: var(--accent-soft); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: .92rem; }
+  .arrow { color: var(--muted); }
+  footer { color: var(--muted); font-size: .85rem; text-align: center; margin-top: 32px; }
+  @media (max-width: 600px) { nav ol { columns: 1; } section { padding: 16px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>data-core — User Guide</h1>
+  <p>A step-by-step guide for developers who want to use data-core inside a Django app.</p>
+</header>
+
+<nav>
+  <b>Steps</b>
+  <ol>
+    <li><a href="#what">What is data-core?</a></li>
+    <li><a href="#install">Install it</a></li>
+    <li><a href="#settings">Add settings</a></li>
+    <li><a href="#store">Give each user a data box</a></li>
+    <li><a href="#load">Load a file</a></li>
+    <li><a href="#look">Look at the data</a></li>
+    <li><a href="#formula">Use formulas</a></li>
+    <li><a href="#database">Read from a database</a></li>
+    <li><a href="#api">Read from a web API</a></li>
+    <li><a href="#cleanup">Clean up</a></li>
+    <li><a href="#errors">When things go wrong</a></li>
+    <li><a href="#limits">All settings</a></li>
+  </ol>
+</nav>
+
+<section id="what">
+  <h2><span class="num">1</span>What is data-core?</h2>
+  <p>data-core is a <b>toolbox</b>, not a website. It has no screens. Your app (for example
+     Transform Data or My Insights) shows the screens; data-core does the work behind them:</p>
+  <ul>
+    <li><b>Reads files</b> — CSV, Excel (.xlsx / .xlsm) and JSON (.json / .jsonl).</li>
+    <li><b>Keeps each user's data in a private box</b> in memory (a DuckDB database). Nothing is saved to disk.</li>
+    <li><b>Runs Excel-like formulas</b> such as <code>[Sales] - [Cost]</code>.</li>
+    <li><b>Reads from databases</b> (SQLite, PostgreSQL, MySQL) and <b>web APIs</b> (JSON).</li>
+  </ul>
+  <div class="flow">
+    <span class="box">User uploads sales.xlsx</span><span class="arrow">→</span>
+    <span class="box">data-core reads it</span><span class="arrow">→</span>
+    <span class="box">Table in user's private box</span><span class="arrow">→</span>
+    <span class="box">Your app shows / changes it</span>
+  </div>
+  <div class="tip">Think of it like this: each user gets their own small, temporary Excel workbook in the server's memory. When they log out or go idle, it is thrown away.</div>
+</section>
+
+<section id="install">
+  <h2><span class="num">2</span>Install it</h2>
+  <p>From your Django app's folder, add data-core with <b>uv</b>. Example, when data-core sits next to your app:</p>
+<pre><code>uv add --editable ../data-core</code></pre>
+  <p>Need to read PostgreSQL or MySQL too? Add the extra drivers:</p>
+<pre><code>uv add --editable "../data-core[postgres]"
+uv add --editable "../data-core[mysql]"</code></pre>
+  <p>Check it works:</p>
+<pre><code>uv run python -c "import data_core; print('ok')"</code></pre>
+</section>
+
+<section id="settings">
+  <h2><span class="num">3</span>Add settings (optional)</h2>
+  <p>data-core works with no settings. To change a limit, add one block to your <code>settings.py</code>:</p>
+<pre><code>DATA_CORE = {
+    "MAX_FILE_MB": 20,          # biggest file a user may upload
+    "MAX_ROWS": 500_000,        # most rows in one table
+    "SESSION_MEMORY_MB": 150,   # memory one user may use
+    "TOTAL_MEMORY_MB": 350,     # memory all users together may use
+}</code></pre>
+  <p>Only write the ones you want to change. The full list is in <a href="#limits">step 12</a>.</p>
+  <div class="warn">The data lives in the server's memory, so run the server as <b>one process</b> (many threads are fine). With several processes, a user's next click may land on a process that doesn't have their data.</div>
+</section>
+
+<section id="store">
+  <h2><span class="num">4</span>Give each user a data box</h2>
+  <p>A <code>DataStore</code> is one user's private box. A <code>StoreRegistry</code> keeps all the boxes and finds the right one using the browser session.</p>
+  <h3>a) Create the registry once (e.g. in <code>my_app/stores.py</code>)</h3>
+<pre><code>from data_core.store import DataStore, StoreRegistry
+
+registry = StoreRegistry(DataStore, "my_app_store")   # "my_app_store" = session key</code></pre>
+  <h3>b) Get the user's box in a view</h3>
+<pre><code>from my_app.stores import registry
+
+def upload_view(request):
+    store, expired = registry.for_request(request, create=True)
+    if expired:
+        messages.info(request, "Your earlier data was cleared because you were away too long.")
+    ...</code></pre>
+  <p><code>create=True</code> makes a new box if the user has none yet. Use <code>create=False</code> on pages that only read.</p>
+  <h3>c) Wipe the box when the user logs out</h3>
+<pre><code>from django.contrib.auth.signals import user_logged_out
+user_logged_out.connect(registry.forget_on_logout)</code></pre>
+  <div class="tip">Need to keep extra things next to the data (like the user's chosen steps)? Make your own class: <code>class MyStore(DataStore): ...</code> and pass <code>MyStore</code> to <code>StoreRegistry</code>.</div>
+</section>
+
+<section id="load">
+  <h2><span class="num">5</span>Load a file</h2>
+  <p>Pass the box, the file name and the file bytes to <code>load_file</code>. You get back a list of <b>datasets</b> (tables):</p>
+  <ul>
+    <li>CSV → 1 dataset</li>
+    <li>Excel → 1 dataset per sheet (e.g. <code>sales › Jan</code>, <code>sales › Feb</code>)</li>
+    <li>JSON → 1 dataset, plus one more for each list inside a record (e.g. <code>orders – items</code>)</li>
+  </ul>
+<pre><code>from data_core.loading import load_file, UploadRejected
+from data_core.store import ServerBusy
+
+def upload_view(request):
+    store, _ = registry.for_request(request, create=True)
+    upload = request.FILES["file"]
+    try:
+        registry.check_capacity()          # is the server's memory full?
+        datasets = load_file(store, upload.name, upload.read())
+    except (UploadRejected, ServerBusy) as error:
+        logger.info("Upload refused: %s", error)
+        messages.error(request, str(error))  # message is already in plain words
+        return redirect("upload")
+    for dataset in datasets:
+        print(dataset.name, dataset.row_count)</code></pre>
+  <h3>What a dataset tells you</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Field</th><th>Meaning</th><th>Example</th></tr>
+    <tr><td><code>name</code></td><td>Friendly name</td><td><code>sales</code></td></tr>
+    <tr><td><code>table_name</code></td><td>The table inside the box</td><td><code>ds_3</code></td></tr>
+    <tr><td><code>source_file</code></td><td>Where it came from</td><td><code>sales.xlsx › Jan</code></td></tr>
+    <tr><td><code>row_count</code></td><td>Number of rows</td><td><code>1250</code></td></tr>
+    <tr><td><code>columns</code></td><td>Each column's name, type, blanks, samples</td><td><code>Amount — number, 3 blanks</code></td></tr>
+  </table></div>
+  <p>data-core <b>guesses each column's type</b>: integer, number, date, datetime, boolean or text. If a column is mostly numbers but has a few odd values (like <code>N/A</code>), it stays text and <code>column.mixed</code> is <code>True</code>, with examples in <code>column.mixed_examples</code> such as <code>"N/A" (row 57)</code>.</p>
+  <h3>Two handy options</h3>
+  <ul>
+    <li><code>keep_text=True</code> — don't guess types; keep everything exactly as typed. A code <code>1.10</code> stays <code>1.10</code> (not <code>1.1</code>). Also adds a <code>_file_row</code> column with each row's line in the file.</li>
+    <li><code>rows_at="data.orders"</code> — for JSON: tell it where the rows are. Leave empty to find them automatically.</li>
+  </ul>
+  <div class="tip">To keep big uploads off the disk, use the memory-only upload handler before reading <code>request.FILES</code>:<br>
+  <code>request.upload_handlers = [MemoryOnlyUploadHandler(request, max_file_bytes, max_files)]</code> (from <code>data_core.uploads</code>).</div>
+</section>
+
+<section id="look">
+  <h2><span class="num">6</span>Look at the data</h2>
+  <p>Each dataset is a normal DuckDB table inside <code>store.connection</code>. Always hold <code>store.lock</code> while using it.</p>
+  <h3>As rows (SQL)</h3>
+<pre><code>from data_core.loading import quote_name
+
+with store.lock:
+    rows = store.connection.execute(
+        f"SELECT * FROM {quote_name(dataset.table_name)} LIMIT 10"
+    ).fetchall()</code></pre>
+  <h3>As a pandas DataFrame</h3>
+<pre><code>from data_core.frames import dataset_frame
+
+frame = dataset_frame(store, dataset)   # a copy — changing it doesn't change the box
+print(frame.head())</code></pre>
+  <div class="tip">For showing tables on a page, use the <code>django-datatable</code> package (it does search, sort, pages and CSV for you).</div>
+</section>
+
+<section id="formula">
+  <h2><span class="num">7</span>Use formulas</h2>
+  <p>Users can type Excel-like formulas. Column names go in square brackets: <code>[Sales]</code>. Capitals in column names don't matter.</p>
+  <h3>Add a new column to a DataFrame</h3>
+<pre><code>from data_core.frames import add_formula_column
+from data_core.formula import FormulaError
+
+try:
+    frame = add_formula_column(frame, "Profit", "[Sales] - [Cost]")
+except FormulaError as error:
+    show_error(str(error))   # e.g.  “[Salse]” is not a column. Did you mean “[Sales]”?</code></pre>
+  <h3>Preview before saving</h3>
+<pre><code>from data_core.frames import formula_examples
+
+kind, examples = formula_examples(frame, "[Qty] * 2")
+# kind = "a number", examples = ["10", "24", "6"]</code></pre>
+  <h3>What users can type</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Type</th><th>Example</th><th>Result</th></tr>
+    <tr><td>Maths</td><td><code>[Price] * [Qty]</code></td><td><code>+ - * /</code> work as usual</td></tr>
+    <tr><td>Join text</td><td><code>[First] &amp; " " &amp; [Last]</code></td><td><code>Asha Rao</code></td></tr>
+    <tr><td>Compare</td><td><code>[Qty] &gt; 100 AND [City] = "Pune"</code></td><td>yes / no</td></tr>
+    <tr><td><code>IF</code></td><td><code>IF([Qty] &gt; 100, "Big", "Small")</code></td><td><code>Big</code></td></tr>
+    <tr><td><code>IFS</code></td><td><code>IFS([Qty] &gt; 100, "Large", [Qty] &gt; 10, "Medium", "Small")</code></td><td><code>Medium</code></td></tr>
+    <tr><td><code>SWITCH</code></td><td><code>SWITCH([Code], "IN", "India", "US", "USA", "Other")</code></td><td><code>India</code></td></tr>
+    <tr><td><code>ROUND</code>, <code>ABS</code></td><td><code>ROUND([Price], 2)</code></td><td><code>12.35</code></td></tr>
+    <tr><td>Dates</td><td><code>YEAR([Date])</code>, <code>MONTH([Date])</code>, <code>TODAY()</code></td><td><code>2026</code>, <code>11</code></td></tr>
+    <tr><td><code>DAYS_BETWEEN</code></td><td><code>DAYS_BETWEEN([Ordered], [Delivered])</code></td><td><code>4</code></td></tr>
+    <tr><td>Text checks</td><td><code>CONTAINS([City], "pur")</code>, <code>STARTS_WITH</code>, <code>ENDS_WITH</code></td><td>yes / no</td></tr>
+    <tr><td><code>ISBLANK</code></td><td><code>ISBLANK([Email])</code></td><td>yes when empty</td></tr>
+    <tr><td>Per group</td><td><code>SUM([Profit]) / SUM([Sales]) * 100</code></td><td>Totals: <code>SUM AVG MEDIAN MIN MAX COUNT COUNT_UNIQUE</code></td></tr>
+  </table></div>
+  <div class="warn">“Per group” formulas (SUM, AVG…) work on groups, not on single rows. <code>add_formula_column</code> works row by row, so it refuses them with a clear message.</div>
+  <div class="tip">Formulas are safe: they are turned into SQL by data-core itself. A user can't type SQL that reaches anything outside their own data.</div>
+</section>
+
+<section id="database">
+  <h2><span class="num">8</span>Read from a database</h2>
+  <p>data-core only <b>reads</b> — it never changes the database. It has time and row limits.</p>
+  <h3>A SQLite file</h3>
+<pre><code>from data_core.databases import open_sqlite, Limits
+
+limits = Limits(query_seconds=60, max_rows=500_000)
+with open_sqlite(path_to_file, limits) as reader:
+    tables = reader.tables()                      # list of tables and views
+    headers, rows = reader.rows(tables[0].select) # read rows inside the "with"
+    for row in rows:
+        ...</code></pre>
+  <h3>A live PostgreSQL / MySQL server</h3>
+<pre><code>from data_core.databases import Server, Limits, list_tables, reading
+
+server = Server(kind="postgres", host="192.168.1.20", port=5432,
+                database="erp", user="report_user", password=password)
+limits = Limits()
+
+tables = list_tables(server, limits)          # show these to the user to pick one
+with reading(server, limits) as reader:
+    headers, rows = reader.rows(tables[0].select)</code></pre>
+  <p>Any problem (wrong password, server down, too slow) raises <code>UploadRejected</code> with a plain-words message.</p>
+  <div class="tip">Use <code>Limits(allow_servers=False)</code> to allow only SQLite files, or <code>allowed_hosts=("db.mycompany.com",)</code> to allow only certain servers.</div>
+</section>
+
+<section id="api">
+  <h2><span class="num">9</span>Read from a web API (JSON)</h2>
+  <p>Fetch JSON from a web address, then load it like a file.</p>
+<pre><code>from data_core.api_fetch import ApiRequest, ApiLimits, fetch_json, ApiFailed
+from data_core.loading import load_file
+
+request_info = ApiRequest(
+    url="https://api.example.com/orders",
+    headers="Authorization: Bearer abc123",   # one "Name: value" per line
+)
+try:
+    reply = fetch_json(request_info, ApiLimits(timeout=30, block_internal=True))
+    datasets = load_file(store, "orders.json", reply, rows_at="data")
+except ApiFailed as error:
+    show_error(str(error))</code></pre>
+  <div class="warn">Turn on <code>block_internal=True</code> on a public site, so users can't make your server call private addresses inside your network.</div>
+</section>
+
+<section id="cleanup">
+  <h2><span class="num">10</span>Clean up</h2>
+  <div class="tablewrap"><table>
+    <tr><th>You want to…</th><th>Call</th></tr>
+    <tr><td>Remove one dataset (and its child tables)</td><td><code>store.remove_dataset(dataset.dataset_id)</code></td></tr>
+    <tr><td>Clear all of this user's data</td><td><code>registry.clear(request)</code></td></tr>
+    <tr><td>Clear on logout</td><td>connect <code>registry.forget_on_logout</code> (step 4c)</td></tr>
+    <tr><td>Clear idle users</td><td>automatic — after <code>IDLE_CLEAR_MINUTES</code> (30 by default)</td></tr>
+  </table></div>
+</section>
+
+<section id="errors">
+  <h2><span class="num">11</span>When things go wrong</h2>
+  <p>Every error has a message written for the end user. Catch it, log it, and show <code>str(error)</code>.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Error</th><th>When</th><th>Example message</th></tr>
+    <tr><td><code>UploadRejected</code></td><td>Bad file, too big, wrong type, database problem</td><td>“Old Excel format (.xls) is not supported…”</td></tr>
+    <tr><td><code>ServerBusy</code></td><td>All users together used up the memory</td><td>“The server is busy (its memory is full)…”</td></tr>
+    <tr><td><code>FormulaError</code></td><td>A formula has a mistake</td><td>“[Salse] is not a column. Did you mean [Sales]?”</td></tr>
+    <tr><td><code>ApiFailed</code></td><td>A web API can't be fetched</td><td>Timeout, bad address, not JSON…</td></tr>
+  </table></div>
+</section>
+
+<section id="limits">
+  <h2><span class="num">12</span>All settings</h2>
+  <div class="tablewrap"><table>
+    <tr><th>Setting</th><th>Default</th><th>What it does</th></tr>
+    <tr><td><code>MAX_FILE_MB</code></td><td>100</td><td>Biggest file allowed</td></tr>
+    <tr><td><code>MAX_FILES_PER_UPLOAD</code></td><td>10</td><td>Most files in one upload</td></tr>
+    <tr><td><code>MAX_ROWS</code></td><td>2,000,000</td><td>Most rows in one table</td></tr>
+    <tr><td><code>MAX_COLUMNS</code></td><td>300</td><td>Most columns in one table</td></tr>
+    <tr><td><code>SESSION_MEMORY_MB</code></td><td>1024</td><td>Memory one user may use</td></tr>
+    <tr><td><code>TOTAL_MEMORY_MB</code></td><td>half the server's RAM</td><td>Memory all users together may use</td></tr>
+    <tr><td><code>IDLE_CLEAR_MINUTES</code></td><td>30</td><td>Clear a user's data after this long with no clicks</td></tr>
+  </table></div>
+  <p>Run the tests any time with:</p>
+<pre><code>uv run pytest</code></pre>
+</section>
+
+<footer>data-core user guide · see README.md for a short summary</footer>
+</div>
+</body>
+</html>
