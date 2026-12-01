@@ -67,6 +67,16 @@ class Limits:
 
 
 @dataclass
+class Link:
+    """A foreign key: `columns` of this table point to `target_columns` of `target`.
+    target_columns may be [] when a SQLite key names no columns (it means the target's key)."""
+
+    columns: list[str]
+    target: str  # the target table's name as Table.name shows it, e.g. "parties"
+    target_columns: list[str]
+
+
+@dataclass
 class Table:
     """A table or view in a database's pick list."""
 
@@ -76,6 +86,17 @@ class Table:
     columns: list[str] = field(default_factory=list)
     select: str = ""  # the SQL that reads it, e.g. SELECT * FROM "sales"."orders"
     estimated: bool = False  # True: row_count is the server's estimate
+    primary_key: list[str] = field(default_factory=list)  # [] = none (or not readable)
+    links: list[Link] = field(default_factory=list)  # its foreign keys
+
+
+Keys = dict[str, tuple[list[str], list[Link]]]  # table name → (primary key, links)
+
+
+def _add_keys(tables: list[Table], keys: Keys) -> None:
+    for table in tables:
+        if table.name in keys:
+            table.primary_key, table.links = keys[table.name]
 
 
 def _first_line(error) -> str:
@@ -157,6 +178,36 @@ class Postgres:
                 )
             )
         return tables
+
+    def keys(self, connection, server: Server) -> Keys:
+        def names(key: str, table: str) -> str:  # a key's column names, in the key's order
+            return (
+                f"array(SELECT a.attname::text FROM unnest(con.{key}) WITH ORDINALITY k(num, pos) "
+                f"JOIN pg_attribute a ON a.attrelid = con.{table} AND a.attnum = k.num "
+                "ORDER BY k.pos)"
+            )
+
+        with connection.transaction():  # a savepoint: a refusal here leaves the reading working
+            rows = connection.execute(
+                "SELECT n.nspname, c.relname, con.contype, "
+                f"{names('conkey', 'conrelid')}, fn.nspname, fc.relname, "
+                f"{names('confkey', 'confrelid')} "
+                "FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "LEFT JOIN pg_class fc ON fc.oid = con.confrelid "
+                "LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace "
+                "WHERE con.contype IN ('p', 'f') AND n.nspname <> 'information_schema' "
+                "AND n.nspname NOT LIKE 'pg\\_%' ORDER BY con.conname"
+            ).fetchall()
+        found: Keys = {}
+        for schema, name, kind, columns, target_schema, target, target_columns in rows:
+            primary_key, links = found.setdefault(_display(schema, name, "public"), ([], []))
+            if kind == "p":
+                primary_key.extend(columns)
+            else:
+                target_name = _display(target_schema, target, "public")
+                links.append(Link(list(columns), target_name, list(target_columns)))
+        return found
 
     def message(self, error, server: Server, limits: Limits) -> str:
         errors = self.driver.errors
@@ -272,6 +323,32 @@ class MySql:
                 )
             )
         return tables
+
+    def keys(self, connection, server: Server) -> Keys:
+        rows = self._all(
+            connection,
+            "SELECT table_schema, table_name, constraint_name, column_name, "
+            "referenced_table_schema, referenced_table_name, referenced_column_name "
+            f"FROM information_schema.key_column_usage WHERE table_schema NOT IN {self.SYSTEM} "
+            "AND (constraint_name = 'PRIMARY' OR referenced_table_name IS NOT NULL) "
+            "ORDER BY table_schema, table_name, constraint_name, ordinal_position",
+        )
+        found: Keys = {}
+        links_by_name: dict[tuple, Link] = {}
+        for schema, name, constraint, column, target_schema, target, target_column in rows:
+            table_name = _display(schema, name, server.database)
+            primary_key, links = found.setdefault(table_name, ([], []))
+            if target is None:  # the PRIMARY key
+                primary_key.append(column)
+                continue
+            link = links_by_name.get((table_name, constraint))
+            if link is None:
+                link = Link([], _display(target_schema, target, server.database), [])
+                links_by_name[(table_name, constraint)] = link
+                links.append(link)
+            link.columns.append(column)
+            link.target_columns.append(target_column)
+        return found
 
     def message(self, error, server: Server, limits: Limits) -> str:
         code = error.args[0] if error.args and isinstance(error.args[0], int) else None
@@ -430,11 +507,17 @@ class ServerReader:
         return self.dialect.message(error, self.server, self.limits)
 
     def tables(self) -> list[Table]:
+        """The pick list, with each table's primary key and links where the server shows them."""
         try:
-            return self.dialect.tables(self.connection, self.server)
+            tables = self.dialect.tables(self.connection, self.server)
         except self.errors as error:
             logger.info("Listing tables on %s failed: %s", self.server.label, error)
             raise UploadRejected(self.message(error)) from error
+        try:
+            _add_keys(tables, self.dialect.keys(self.connection, self.server))
+        except self.errors as error:  # e.g. no rights to see the keys: the tables still work
+            logger.warning("Reading the keys on %s failed: %s", self.server.label, error)
+        return tables
 
     def rows(self, select: str) -> tuple[list[str], Iterator[tuple]]:
         """(headers, rows). Read the rows inside the `with reading(...)` block."""
@@ -557,8 +640,30 @@ class SqliteReader:
             except sqlite3.DatabaseError as error:  # e.g. a view on a missing table
                 logger.info("Skipped %s %s: %s", kind, name, error)
                 continue
-            tables.append(Table(name, kind, row_count, columns, select))
+            table = Table(name, kind, row_count, columns, select)
+            if kind == "table":
+                self._add_keys(table)
+            tables.append(table)
         return tables
+
+    def _add_keys(self, table: Table) -> None:
+        quoted = quote_sqlite(table.name)
+        try:
+            info = self.connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            foreign = self.connection.execute(f"PRAGMA foreign_key_list({quoted})").fetchall()
+        except sqlite3.DatabaseError as error:
+            logger.warning("Reading the keys of %s failed: %s", table.name, error)
+            return
+        # table_info: cid, name, type, notnull, default, pk (1, 2 … = its place in the key)
+        in_key = sorted((row for row in info if row[5]), key=lambda row: row[5])
+        table.primary_key = [row[1] for row in in_key]
+        links: dict[int, Link] = {}
+        for key_id, _, target, column, target_column, *_ in foreign:  # id, seq, table, from, to
+            link = links.setdefault(key_id, Link([], target, []))
+            link.columns.append(column)
+            if target_column is not None:
+                link.target_columns.append(target_column)
+        table.links = list(links.values())
 
     def rows(self, select: str) -> tuple[list[str], Iterator[tuple]]:
         self._arm()

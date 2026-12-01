@@ -13,6 +13,7 @@ import codecs
 import csv
 import functools
 import io
+import json
 import logging
 import math
 import re
@@ -140,6 +141,43 @@ def load_file(
         finally:
             workspace.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
             workspace.refresh_memory()
+
+
+def load_rows(workspace: DataStore, name: str, label: str, headers: list[str], rows) -> Dataset:
+    """Load rows read from a database (Python values: Decimal, date, int, str …) with the same
+    cleaning and type guessing as a CSV, e.g. a sample of a table:
+        headers, rows = reader.rows(table.select)
+        dataset = load_rows(store, "orders", "erp › orders", headers, itertools.islice(rows, 1000))
+    A table without rows is refused (UploadRejected), like a CSV with only a header."""
+    if not headers:
+        raise UploadRejected("It has no columns.")
+
+    def numbered_rows():
+        yield 1, list(headers)
+        for row_no, row in enumerate(rows, start=2):
+            yield row_no, [cell_text(value) for value in row]
+
+    with workspace.lock:
+        try:
+            write_raw(workspace.connection, len(headers), numbered_rows())
+            return _build_dataset(workspace, name, label, excel_first_column=None)
+        except duckdb.OutOfMemoryException as error:
+            raise _out_of_memory(label, error) from error
+        finally:
+            workspace.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
+            workspace.refresh_memory()
+
+
+def cell_text(value) -> str:
+    """A database value as the text the type checks read, the same way as an Excel cell
+    (a date-time keeps its wall-clock time; its zone is dropped)."""
+    if isinstance(value, bytes | bytearray | memoryview):
+        return f"(binary, {len(value):,} bytes)"
+    if isinstance(value, dict | list):  # JSON / array columns
+        return json.dumps(value, ensure_ascii=False, default=str)
+    if isinstance(value, datetime | time):
+        value = value.replace(tzinfo=None)
+    return _excel_cell_text(value)
 
 
 def _checked_source(file_name: str, data: bytes | io.BytesIO) -> tuple[io.BytesIO, str]:

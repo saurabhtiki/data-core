@@ -107,6 +107,53 @@ def test_values_keep_their_type(tmp_path):
         assert list(rows) == [(12, "2026-04-01")]
 
 
+FINDB = """
+CREATE TABLE parties (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE sales (no TEXT PRIMARY KEY, party_id INTEGER REFERENCES parties (id), day TEXT,
+                    party_again INTEGER REFERENCES parties);
+CREATE TABLE lines (sale_no TEXT, line INTEGER, amount REAL, PRIMARY KEY (sale_no, line),
+                    FOREIGN KEY (sale_no) REFERENCES sales (no));
+CREATE TABLE accounts (code TEXT PRIMARY KEY, parent TEXT REFERENCES accounts (code));
+CREATE TABLE notes (body TEXT);
+CREATE VIEW party_names AS SELECT name FROM parties;
+"""
+
+
+def test_sqlite_keys_and_links(tmp_path):
+    path = tmp_path / "findb.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(FINDB)
+    connection.close()
+    with open_sqlite(path, Limits()) as reader:
+        tables = {table.name: table for table in reader.tables()}
+    assert tables["parties"].primary_key == ["id"]
+    assert tables["lines"].primary_key == ["sale_no", "line"]
+    assert tables["notes"].primary_key == []
+    assert tables["party_names"].primary_key == [] and tables["party_names"].links == []
+    links = {tuple(link.columns): link for link in tables["sales"].links}
+    assert (links[("party_id",)].target, links[("party_id",)].target_columns) == ("parties", ["id"])
+    assert links[("party_again",)].target_columns == []  # no column named: the target's key
+    assert [(link.columns, link.target) for link in tables["lines"].links] == [
+        (["sale_no"], "sales")
+    ]
+    assert tables["accounts"].links[0].target == "accounts"  # a link to itself
+
+
+def test_load_rows_guesses_types(workspace):
+    from datetime import date
+    from decimal import Decimal
+
+    from data_core.loading import load_rows
+
+    rows = [("A1", Decimal("10.50"), date(2026, 4, 1), 3), ("A2", None, date(2026, 4, 2), 4)]
+    dataset = load_rows(workspace, "sales", "findb › sales", ["no", "amount", "day", "qty"], rows)
+    kinds = {column.name: column.kind for column in dataset.columns}
+    assert kinds == {"no": "text", "amount": "number", "day": "date", "qty": "integer"}
+    assert dataset.row_count == 2
+    with pytest.raises(UploadRejected, match="no data rows"):
+        load_rows(workspace, "empty", "findb › empty", ["no"], [])
+
+
 # ---------- queries and servers ----------
 
 
